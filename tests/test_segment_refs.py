@@ -155,3 +155,36 @@ def test_pooled_speaker_clone_keeps_whole_last_words(tmp_path):
     ], str(tmp_path / "refs"))
     # 4.30 s + 20 ms pad + 4.35 s
     assert clones["A"]["duration"] == pytest.approx(8.67, abs=0.05)
+
+
+def test_a_longer_clip_is_still_the_lines_own_clip(tmp_path):
+    """Otherwise the line's window is cut again, without its last word."""
+    from api.routers.dub_generate import _source_slice_for_window
+
+    row = {"id": "0", "start": 0.0, "end": 4.0, "text": "sixty seconds"}
+    vocals = _voiced(tmp_path, (0.0, 4.35), (6.0, 9.0))
+    refs = extract_segment_refs(vocals, [row], str(tmp_path / "refs"), seg_ids=["0"])
+    job = {"segments": [row], "segment_clones": refs, "vocals_path": vocals}
+    ref = _source_slice_for_window(job, "0", 0.0, 4.0, str(tmp_path))
+    assert ref["ref_audio"] == refs["0"]["ref_audio"]
+
+
+def test_a_line_left_out_of_the_voice_still_stops_the_clip(tmp_path):
+    vocals = _voiced(tmp_path, (0.0, 6.4), (7.0, 9.0))
+    kept = {"start": 0.0, "end": 6.0, "text": "a", "speaker_id": "A"}
+    mixed = {"start": 6.1, "end": 9.0, "text": "b", "speaker_id": "A"}
+    clones = speaker_clone.extract_speaker_clones(
+        vocals, [kept], str(tmp_path / "refs"), all_cues=[kept, mixed])
+    assert clones["A"]["duration"] == pytest.approx(6.0, abs=0.001)
+
+
+def test_longer_slices_never_pass_the_limit_by_a_sample():
+    sr = 44_100
+    audio = np.zeros(20 * sr, dtype=np.float32)
+    lines = [(0.01, 7.37, 7.39), (8.37, 15.57, 15.97)]
+    for start, _, spoken in lines:
+        t = np.arange(int(start * sr), int(spoken * sr))
+        audio[t] = 0.3 * np.sin(2 * np.pi * 220 * t / sr)
+    picked = [(i, {"start": a, "end": b, "text": "x"}) for i, (a, b, _) in enumerate(lines)]
+    out = speaker_clone._concat_slices(audio, sr, picked, [seg for _, seg in picked])
+    assert out.size <= speaker_clone.MAX_REF_DURATION_S * sr

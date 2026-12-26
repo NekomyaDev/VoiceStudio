@@ -81,6 +81,7 @@ def extract_speaker_clones(
     *,
     labels_source: str | None = None,
     strict: bool = False,
+    all_cues: list[dict] | None = None,
 ) -> dict[str, dict]:
     """Build a per-speaker reference sample from `vocals_path` + `segments`.
 
@@ -106,6 +107,9 @@ def extract_speaker_clones(
     are silence-gap *estimates*, not voice identity — a reference cut from
     them routinely concatenates two people's audio, so extraction is skipped
     entirely (the caller warns the user and falls back to the default voice).
+
+    ``all_cues`` lists every line of the video when ``segments`` leaves some
+    out: a slice must not run on into a line that was left out either.
     """
     if labels_source == "heuristic":
         logger.info(
@@ -154,7 +158,7 @@ def extract_speaker_clones(
             )
             continue
 
-        ref_audio_np = _concat_slices(audio, sr, chosen, segments)
+        ref_audio_np = _concat_slices(audio, sr, chosen, all_cues or segments)
         if ref_audio_np.size == 0:
             continue
 
@@ -239,7 +243,10 @@ def extract_segment_refs(
             continue
         s = max(0, int(start * sr))
         room = MAX_REF_DURATION_S - (end - start)
-        e = min(audio.size, int(_speech_end(audio, sr, seg, segments, room) * sr))
+        clip_end = _speech_end(audio, sr, seg, segments, room)
+        # Counted in samples: rounding must not put the clip over the limit.
+        longest = max(int(end * sr), s + int(MAX_REF_DURATION_S * sr))
+        e = min(audio.size, int(clip_end * sr), longest)
         if e <= s:
             continue
         clip = audio[s:e].astype(np.float32, copy=False)
@@ -259,6 +266,9 @@ def extract_segment_refs(
             "duration": float(clip.size) / float(sr),
             "source_start": start,
             "source_end": end,
+            # Where the clip itself stops: past source_end when the line ended
+            # before its last word did.
+            "clip_end": clip_end,
         }
     if out:
         logger.info("segment_refs: wrote %d per-segment reference(s)", len(out))
@@ -555,14 +565,16 @@ def _concat_slices(
 ) -> np.ndarray:
     """Concatenate the picked segment audio slices into one reference array."""
     parts: list[np.ndarray] = []
-    # What the slices and the pads between them leave free under the cap.
-    room = MAX_REF_DURATION_S - 0.02 * (len(picked) - 1) - sum(
-        float(seg.get("end", 0.0)) - float(seg.get("start", 0.0)) for _, seg in picked)
+    # Samples the slices and the pads between them leave free under the cap.
+    room = int(MAX_REF_DURATION_S * sr) - int(0.02 * sr) * (len(picked) - 1) - sum(
+        int(float(seg.get("end", 0.0)) * sr) - int(float(seg.get("start", 0.0)) * sr)
+        for _, seg in picked)
     for _, seg in picked:
-        speech_end = _speech_end(audio, sr, seg, all_segments, room)
-        room -= speech_end - float(seg.get("end", 0.0))
         start = int(float(seg.get("start", 0.0)) * sr)
-        end = int(speech_end * sr)
+        cue_end = int(float(seg.get("end", 0.0)) * sr)
+        speech_end = _speech_end(audio, sr, seg, all_segments, room / sr)
+        end = min(int(speech_end * sr), cue_end + max(0, room))
+        room -= end - cue_end
         if start < 0:
             start = 0
         if end > audio.size:
