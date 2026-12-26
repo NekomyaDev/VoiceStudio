@@ -603,7 +603,8 @@ def _own_source_slice(job: dict, segment_id: str | None) -> dict | None:
     # fallback. Prepared clip files are WAV, so this is a header-only check.
     try:
         meta = audio_info(path)
-        recorded_start, recorded_end = info.get("source_start"), info.get("source_end")
+        recorded_start = info.get("source_start")
+        recorded_end = info.get("clip_end", info.get("source_end"))
         if (_source_slice_frames_within_limits(meta.num_frames, meta.sample_rate)
                 and isinstance(recorded_start, (int, float))
                 and isinstance(recorded_end, (int, float))
